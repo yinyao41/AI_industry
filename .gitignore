@@ -1,0 +1,6 @@
+# 密钥绝不提交到 GitHub
+.streamlit/secrets.toml
+.env
+__pycache__/
+*.pyc
+.DS_Store
