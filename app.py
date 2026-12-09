@@ -589,9 +589,10 @@ with st.sidebar:
     else:
         st.error("未配置 DASHSCOPE_API_KEY\n\nStreamlit Cloud：App settings → Secrets 中添加")
     model_options = list(dict.fromkeys([DEFAULT_MODEL, "qwen-plus", "qwen-max", "qwen3-max", "qwen-turbo"]))
-    model = st.selectbox("通义千问模型", model_options, index=0)
-    search_on = st.toggle("联网检索公开信息", value=True, help="通过 enable_search 让千问检索企业/园区公开信息")
-    st.caption(f"接口地址：{DASHSCOPE_BASE_URL}")
+    model_aliases = {"qwen-plus": "标准版", "qwen-max": "增强版", "qwen3-max": "旗舰版", "qwen-turbo": "极速版"}
+    model = st.selectbox("大模型版本", model_options, index=0,
+                         format_func=lambda m: model_aliases.get(m, "自定义版本"))
+    search_on = st.toggle("联网检索公开信息", value=True, help="开启后由大模型联网检索企业/园区公开信息")
     st.divider()
     demo_clicked = st.button("👀 加载演示数据（无需 API Key）", width="stretch")
     st.caption("演示数据为虚构示例，仅用于查看结果页面效果。")
@@ -725,7 +726,7 @@ if run:
                     "status": "matched" if owner not in (UNKNOWN, SHARED) else ("shared" if owner == SHARED else "pending"),
                 })
 
-        st.write(f"② 调用通义千问 {model}{'（联网检索）' if search_on else ''}，构建画像并逐维度评分")
+        st.write(f"② 调用大模型{'（联网检索）' if search_on else ''}，构建画像并逐维度评分")
         progress = st.empty()
         try:
             raw = call_qwen(
