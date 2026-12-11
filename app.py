@@ -100,7 +100,7 @@ MODES = {
         "candidate_placeholder": "北京中关村软件园\n上海张江高科技园区\n苏州工业园区\n深圳湾科技生态园",
         "req_placeholder": "例如：优先考虑产业基金支持、产业链配套及研发资源。",
         "target_file_label": "企业BP / 企业资料（必填）",
-        "candidate_file_label": "批量上传园区资料（必填）",
+        "candidate_file_label": "批量上传园区资料（选填）",
         "dimensions": [
             ("industry_fit", "产业方向与战略契合度", 15),
             ("ecosystem", "产业链及产业生态协同性", 20),
@@ -122,7 +122,7 @@ MODES = {
         "candidate_placeholder": "企业A科技有限公司\n企业B智能装备股份有限公司\n企业C生物医药有限公司",
         "req_placeholder": "例如：优先引进具备产业链补链价值、近两年有产能扩张计划的企业。",
         "target_file_label": "园区资料（必填）",
-        "candidate_file_label": "批量上传企业BP / 企业资料（必填）",
+        "candidate_file_label": "批量上传企业BP / 企业资料（选填）",
         "dimensions": [
             ("industry_fit", "产业方向与战略契合度", 20),
             ("ecosystem", "产业链及产业生态协同性", 15),
@@ -822,8 +822,6 @@ if not target_files:
     missing.append(cfg["target_file_label"].replace("（必填）", ""))
 if not candidate_names:
     missing.append(f"至少 1 个候选{C}名称")
-if not candidate_files:
-    missing.append(cfg["candidate_file_label"].replace("（必填）", ""))
 ready = not missing
 run = st.button("🚀 开始AI智能匹配", type="primary", width="stretch", disabled=not ready)
 if not ready:
