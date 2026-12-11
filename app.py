@@ -99,6 +99,8 @@ MODES = {
         "target_placeholder": "请输入企业全称",
         "candidate_placeholder": "北京中关村软件园\n上海张江高科技园区\n苏州工业园区\n深圳湾科技生态园",
         "req_placeholder": "例如：优先考虑产业基金支持、产业链配套及研发资源。",
+        "target_file_label": "企业BP / 企业资料（必填）",
+        "candidate_file_label": "批量上传园区资料（必填）",
         "dimensions": [
             ("industry_fit", "产业方向与战略契合度", 15),
             ("ecosystem", "产业链及产业生态协同性", 20),
@@ -119,6 +121,8 @@ MODES = {
         "target_placeholder": "请输入园区全称",
         "candidate_placeholder": "企业A科技有限公司\n企业B智能装备股份有限公司\n企业C生物医药有限公司",
         "req_placeholder": "例如：优先引进具备产业链补链价值、近两年有产能扩张计划的企业。",
+        "target_file_label": "园区资料（必填）",
+        "candidate_file_label": "批量上传企业BP / 企业资料（必填）",
         "dimensions": [
             ("industry_fit", "产业方向与战略契合度", 20),
             ("ecosystem", "产业链及产业生态协同性", 15),
@@ -375,6 +379,139 @@ def call_qwen(model, system_prompt, user_message, search_on, placeholder):
 # =============================================================================
 # 结果展示
 # =============================================================================
+def build_word_report(result: dict, mode_cfg: dict) -> bytes:
+    """把匹配结果生成 Word 分析报告（.docx）。"""
+    from datetime import datetime
+    from docx.shared import Pt, RGBColor
+    from docx.oxml.ns import qn
+
+    tgt, cand = mode_cfg["target"], mode_cfg["candidate"]
+    is_park_mode = mode_cfg["key"] == "park_to_enterprises"
+    dims = result.get("dimensions") or []
+    dim_name = {d["id"]: d.get("name", d["id"]) for d in dims}
+    results = result.get("results") or []
+    t = result.get("target") or {}
+
+    doc = Document()
+    for style_name in ["Normal", "Title", "Heading 1", "Heading 2", "Heading 3"]:
+        style = doc.styles[style_name]
+        style.font.name = "Microsoft YaHei"
+        style.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+    doc.styles["Normal"].font.size = Pt(10.5)
+
+    def table(headers, rows):
+        tb = doc.add_table(rows=1, cols=len(headers))
+        tb.style = "Table Grid"
+        for i, h in enumerate(headers):
+            cell = tb.rows[0].cells[i]
+            cell.text = str(h)
+            for run in cell.paragraphs[0].runs:
+                run.font.bold = True
+        for row in rows:
+            cells = tb.add_row().cells
+            for i, v in enumerate(row):
+                cells[i].text = "—" if v is None or v == "" else str(v)
+        doc.add_paragraph()
+
+    def bullets(items):
+        for it in items or []:
+            doc.add_paragraph(it if isinstance(it, str) else json.dumps(it, ensure_ascii=False), style="List Bullet")
+
+    doc.add_heading("AI 产业落地匹配分析报告", level=0)
+    info = doc.add_paragraph()
+    info.add_run(f"匹配模式：{tgt}找{cand}　｜　目标{tgt}：{t.get('name', '—')}　｜　生成时间：{datetime.now():%Y-%m-%d %H:%M}")
+    info.runs[0].font.color.rgb = RGBColor(0x6B, 0x72, 0x80)
+    if result.get("status") == "partial":
+        doc.add_paragraph("说明：部分资料缺失，以下为有限分析结果。")
+    for w in result.get("warnings") or []:
+        doc.add_paragraph(f"提示：{w}")
+
+    doc.add_heading(f"一、目标{tgt}概况", level=1)
+    doc.add_paragraph(f"行业 / 产业：{t.get('industry') or '—'}")
+    doc.add_paragraph(f"发展阶段：{t.get('development_stage') or '—'}")
+    if t.get("profile"):
+        doc.add_paragraph(t["profile"])
+    if t.get("demands"):
+        doc.add_heading("需求识别", level=3)
+        table(["需求", "重要程度", "确认状态"],
+              [[d.get("demand"), lab(d.get("priority")), lab(d.get("confirmation_status"))] for d in t["demands"]])
+
+    doc.add_heading(f"二、综合匹配排名（共 {len(results)} 个{cand}）", level=1)
+    table(["排名", f"{cand}名称", "综合匹配度", "评分区间", "匹配等级", "信息覆盖率", "刚性条件", "推荐状态"],
+          [[r.get("rank"), r.get("name"), r.get("total_score"), f"{r.get('score_min')}–{r.get('score_max')}",
+            r.get("match_level"), f"{r.get('information_coverage', 0):.0f}%", lab(r.get("eligibility_status")),
+            lab(r.get("recommendation_status"))] for r in results])
+    doc.add_paragraph("综合匹配度 = Σ(维度评分 × 权重 ÷ 100)，未知维度按 50 分暂计；评分区间将未知维度分别按 0 / 100 分计算。匹配等级不代表实际落地成功概率。")
+
+    doc.add_heading("三、评价维度及多维度评分对比", level=1)
+    table(["评价维度", "权重(%)"], [[d.get("name"), d.get("weight")] for d in dims])
+    if result.get("weight_reason"):
+        doc.add_paragraph(f"权重设置说明：{result['weight_reason']}")
+    score_rows = []
+    for r in results:
+        sc = {s.get("dimension_id"): to_num(s.get("score")) for s in (r.get("dimension_scores") or [])}
+        score_rows.append([r.get("name")] + [("" if sc.get(d["id"]) is None else f"{sc[d['id']]:.0f}") for d in dims])
+    table([cand] + [dim_name[d["id"]] for d in dims], score_rows)
+
+    doc.add_heading("四、详细分析及建议", level=1)
+    for r in results:
+        doc.add_heading(f"{r.get('rank')}. {r.get('name')}（{r.get('total_score')} 分，{r.get('match_level')}）", level=2)
+        doc.add_paragraph(f"所在地：{r.get('location') or '—'}　｜　产业方向：{r.get('industry') or '—'}")
+        if is_park_mode and r.get("development_stage"):
+            doc.add_paragraph(f"发展阶段：{r['development_stage']}")
+        if r.get("profile"):
+            doc.add_paragraph(r["profile"])
+        doc.add_paragraph(f"刚性条件判断：{lab(r.get('eligibility_status'))} — {r.get('eligibility_reason') or '—'}")
+        doc.add_paragraph(f"落地意愿：{lab(r.get('landing_intention'))}　｜　推荐状态：{lab(r.get('recommendation_status'))}")
+        if r.get("short_reason"):
+            doc.add_paragraph(f"一句话推荐理由：{r['short_reason']}")
+        doc.add_heading("核心匹配优势", level=3)
+        bullets(r.get("strengths") or ["—"])
+        doc.add_heading("主要不足及障碍", level=3)
+        bullets(r.get("weaknesses") or ["—"])
+        if r.get("demand_resource_matches"):
+            doc.add_heading("供需匹配分析", level=3)
+            table(["需求", "重要程度", "对应资源", "匹配程度", "依据 / 待核实"],
+                  [[m.get("demand"), lab(m.get("priority")), m.get("resource"), lab(m.get("status")), m.get("reason")]
+                   for m in r["demand_resource_matches"]])
+        if r.get("dimension_scores"):
+            doc.add_heading("维度评分依据", level=3)
+            table(["维度", "评分", "评分依据"],
+                  [[dim_name.get(s.get("dimension_id"), s.get("dimension_id")), s.get("score"), s.get("reason")]
+                   for s in r["dimension_scores"]])
+        if is_park_mode:
+            doc.add_paragraph(f"招商实施难度：{lab(r.get('landing_difficulty'))} — {r.get('landing_difficulty_reason') or '—'}")
+            if r.get("potential_contribution"):
+                doc.add_heading("潜在产业价值及经济贡献", level=3)
+                table(["类型", "分析", "确认状态"],
+                      [[c.get("type"), c.get("description"), lab(c.get("confirmation_status"))] for c in r["potential_contribution"]])
+        if r.get("recommended_landing_types"):
+            doc.add_paragraph("建议落地形式：" + "、".join(r["recommended_landing_types"]))
+        if r.get("recommendation"):
+            doc.add_heading("落地建议", level=3)
+            doc.add_paragraph(r["recommendation"])
+        if r.get("pending_questions"):
+            doc.add_heading("待确认事项", level=3)
+            bullets(r["pending_questions"])
+
+    doc.add_heading("五、综合推荐结论", level=1)
+    doc.add_paragraph(result.get("summary") or "—")
+    if result.get("next_steps"):
+        doc.add_heading("建议后续行动", level=3)
+        bullets(result["next_steps"])
+
+    if result.get("sources"):
+        doc.add_heading("六、信息来源", level=1)
+        table(["ID", "类型", "标题", "链接 / 文件", "日期"],
+              [[s.get("id"), lab(s.get("type")), s.get("title"), s.get("url") or s.get("file_name"), s.get("date")]
+               for s in result["sources"]])
+
+    doc.add_paragraph("本报告由 AI 辅助生成，仅供决策参考，不构成投资或选址的最终意见；公开信息及链接请人工核实。")
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 def render_results(result: dict, mode_cfg: dict):
     tgt, cand = mode_cfg["target"], mode_cfg["candidate"]
     is_park_mode = mode_cfg["key"] == "park_to_enterprises"
@@ -572,10 +709,11 @@ def render_results(result: dict, mode_cfg: dict):
             st.caption("OpenAI 兼容接口不返回联网搜索的原始来源，模型列出的链接请人工核实。")
 
     st.download_button(
-        "⬇️ 下载完整 JSON 结果",
-        data=json.dumps(result, ensure_ascii=False, indent=2),
-        file_name=f"match_result_{mode_cfg['key']}.json",
-        mime="application/json",
+        "⬇️ 下载 Word 分析报告",
+        data=build_word_report(result, mode_cfg),
+        file_name=f"AI产业落地匹配报告_{mode_cfg['key']}.docx",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        type="primary",
     )
 
 
@@ -614,7 +752,7 @@ T, C = cfg["target"], cfg["candidate"]
 st.markdown(f"<div class='step-title'><span class='step-no'>01</span>目标{T}</div>", unsafe_allow_html=True)
 target_name = st.text_input(f"{T}名称（必填）", placeholder=cfg["target_placeholder"], key=f"tn_{cfg['key']}")
 target_files = st.file_uploader(
-    f"{T}资料（选填）", accept_multiple_files=True,
+    cfg["target_file_label"], accept_multiple_files=True,
     type=["pdf", "docx", "pptx", "xlsx", "txt", "md", "csv"],
     help="支持多个 PDF、Word、PPT、Excel 文件", key=f"tf_{cfg['key']}",
 )
@@ -634,7 +772,7 @@ if candidate_names:
     st.markdown(" ".join(f"<span class='chip'>{n}</span>" for n in candidate_names), unsafe_allow_html=True)
 
 candidate_files = st.file_uploader(
-    f"批量上传{C}资料（选填）", accept_multiple_files=True,
+    cfg["candidate_file_label"], accept_multiple_files=True,
     type=["pdf", "docx", "pptx", "xlsx", "txt", "md", "csv"],
     help="支持多文件上传，AI 自动识别资料归属", key=f"cf_{cfg['key']}",
 )
@@ -677,10 +815,19 @@ requirements = st.text_area("补充匹配要求", placeholder=cfg["req_placehold
                             key=f"rq_{cfg['key']}")
 st.markdown("<div class='hint'>🔎 自动检索公开信息，并结合上传资料进行综合分析</div>", unsafe_allow_html=True)
 
-ready = bool(target_name.strip()) and len(candidate_names) >= 1
+missing = []
+if not target_name.strip():
+    missing.append(f"目标{T}名称")
+if not target_files:
+    missing.append(cfg["target_file_label"].replace("（必填）", ""))
+if not candidate_names:
+    missing.append(f"至少 1 个候选{C}名称")
+if not candidate_files:
+    missing.append(cfg["candidate_file_label"].replace("（必填）", ""))
+ready = not missing
 run = st.button("🚀 开始AI智能匹配", type="primary", width="stretch", disabled=not ready)
 if not ready:
-    st.caption(f"请填写目标{T}名称，并至少输入 1 个候选{C}。")
+    st.caption("请补充必填项：" + "、".join(missing))
 
 # =============================================================================
 # 执行匹配
